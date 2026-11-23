@@ -333,6 +333,27 @@ function readScaler(ticker, interval) {
 }
 
 /**
+ * Сколько признаков у конкретной модели: берём из её скейлера (7 базовых
+ * + 2 OI для тикеров с futoi), FEATURES — только запас для отсутствующей модели.
+ */
+function featureCount(ticker, interval) {
+  const scaler = readScaler(ticker, interval);
+  const names = Array.isArray(scaler && scaler.feature_names) ? scaler.feature_names : null;
+  if (names && names.length) return names.length;
+  const size = Number(scaler && scaler.input_size);
+  return Number.isInteger(size) && size > 0 ? size : FEATURES;
+}
+
+/** Признаки первой реально обученной модели тикера (для /api/config и лога). */
+function tickerFeatureCount(ticker) {
+  for (const interval of INTERVAL_ORDER) {
+    const scaler = readScaler(ticker, interval);
+    if (scaler) return featureCount(ticker, interval);
+  }
+  return FEATURES;
+}
+
+/**
  * Порог конкретной модели. Источник истины — scaler_*.json:
  * модель обучалась с этим порогом, поэтому .env не должен его молча менять.
  * Если модели ещё нет — прогрессивное значение от THRESHOLD_BASE.
@@ -579,7 +600,7 @@ async function predictOne(client, ticker, interval) {
       thresholdProgressive: meta.progressive,
       thresholdSource: meta.source,
       window: WINDOW_SIZE,
-      features: FEATURES,
+      features: featureCount(ticker, requested),
       updatedAt: new Date().toISOString(),
     };
     if (currentRun) {
@@ -920,7 +941,13 @@ app.get('/api/config', wrap(async (req, res) => {
   res.json({
     ticker,
     windowSize: WINDOW_SIZE,
-    features: FEATURES,
+    features: tickerFeatureCount(ticker),
+    featuresByInterval: Object.fromEntries(
+      INTERVAL_ORDER.map((interval) => [
+        interval,
+        readScaler(ticker, interval) ? featureCount(ticker, interval) : null,
+      ])
+    ),
     horizon: HORIZON,
     horizonMin: HORIZON_MIN,
     horizonMax: HORIZON_MAX,
@@ -1347,8 +1374,8 @@ async function main() {
 
   server.listen(PORT, () => {
     console.log(`🖥️  Dashboard: http://localhost:${PORT}`);
-    console.log(`   Ticker: ${TICKER} | Window: ${WINDOW_SIZE}×${FEATURES} | Threshold base: ${THRESHOLD_BASE}`);
-    pushLog('info', `Сервер запущен: http://localhost:${PORT} | окно ${WINDOW_SIZE}×${FEATURES} | базовый порог ${THRESHOLD_BASE}`);
+    console.log(`   Ticker: ${TICKER} | Window: ${WINDOW_SIZE}×${tickerFeatureCount(TICKER)} | Threshold base: ${THRESHOLD_BASE}`);
+    pushLog('info', `Сервер запущен: http://localhost:${PORT} | окно ${WINDOW_SIZE}×${tickerFeatureCount(TICKER)} | базовый порог ${THRESHOLD_BASE}`);
     startMonitor();
   });
 }

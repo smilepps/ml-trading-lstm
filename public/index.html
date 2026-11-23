@@ -300,7 +300,10 @@ let logLines = 0;
 const MAX_LOG_LINES = 1000;
 const DEFAULT_CONFIG = {
   windowSize: 300,
+  // Только до того, как ответит /api/config: реальное число признаков сервер
+  // берёт из скейлера модели (7, либо 9 с net-позициями YUR/FIZ).
   features: 7,
+  featuresByInterval: {},
   featureNames: [],
   horizon: 10,
   horizonMin: 5,
@@ -496,7 +499,7 @@ function renderRow(p) {
     : (pending ? 'Модель загружена, прогноз ещё не рассчитан' : 'Модель загружена');
   const inputs = Number(p.inputs) || 1;
   const contexts = Array.isArray(p.contexts) && p.contexts.length ? p.contexts.join('+') : 'нет';
-  const inputText = hasError || pending ? '—' : `${inputs}×${p.window || config.windowSize}×${p.features || config.features} <span class="small">(${esc(contexts)})</span>`;
+  const inputText = hasError || pending ? '—' : `${inputs}×${p.window || config.windowSize}×${p.features || featuresFor(p.interval)} <span class="small">(${esc(contexts)})</span>`;
   // Категория («Нет модели» / «Модель сломана») плюс короткая причина рядом,
   // чтобы ошибка была видна без наведения мыши.
   const problemReason = modelProblem ? status.reason : (hasError ? (p.errorReason || 'predict_failed') : null);
@@ -544,6 +547,13 @@ function syncSelected() {
   selectedIntervals = Array.from(intervalsSel.selectedOptions).map(o => o.value).filter(Boolean);
 }
 
+// Число признаков у конкретной модели: сервер отдаёт его из скейлера по
+// интервалам, поэтому 7 — это только запасной вариант на случай старого ответа.
+function featuresFor(interval) {
+  const byInterval = config.featuresByInterval;
+  return (byInterval && byInterval[interval]) || config.features || DEFAULT_CONFIG.features;
+}
+
 function updateSummary() {
   const first = selectedIntervals.map(i => predictionsMap.get(i)).find(p => p && !p.error);
   if (first) {
@@ -557,11 +567,12 @@ function updateSummary() {
     .map(i => predictionsMap.get(i))
     .filter(p => p && !p.error && p.inputs);
   if (inputs.length) {
-    const max = Math.max(...inputs.map(p => p.inputs));
+    const widest = inputs.reduce((a, b) => (Number(b.inputs) > Number(a.inputs) ? b : a));
     const contexts = inputs.find(p => p.contexts && p.contexts.length)?.contexts || [];
-    inputVal.textContent = `${max}×${config.windowSize}×${config.features}` + (contexts.length ? ` (${contexts.join('+')})` : '');
+    const features = widest.features || featuresFor(widest.interval);
+    inputVal.textContent = `${widest.inputs}×${widest.window || config.windowSize}×${features}` + (contexts.length ? ` (${contexts.join('+')})` : '');
   } else {
-    inputVal.textContent = `${config.windowSize}×${config.features}`;
+    inputVal.textContent = `${config.windowSize}×${featuresFor(selectedIntervals[0])}`;
   }
 }
 

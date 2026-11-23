@@ -2,7 +2,9 @@
  * predict.js — одиночный прогноз через ONNX Runtime (scaler v4).
  *
  * Вход модели: 300 свечей текущего интервала + по 300 свечей старших
- * интервалов, 7 признаков на свечу. Строка 0 — текущая свеча.
+ * интервалов. Признаков на свечу столько, сколько записано в скейлере
+ * (7, либо 9 с net-позициями YUR/FIZ если у тикера есть futoi-данные).
+ * Строка 0 — текущая свеча.
  *
  * usage: node predict.js <interval> [ticker]
  */
@@ -12,7 +14,6 @@ const { Client } = require('pg');
 const {
   loadModel,
   predictWithModel,
-  WINDOW_SIZE,
 } = require('./inference_v4');
 const thresholds = require('./thresholds');
 
@@ -64,7 +65,7 @@ async function main() {
     console.log(`\n🔮 PREDICT ${ticker} @ ${interval}`);
     console.log(`   Last candle: ${r.lastBegin} close=${r.lastClose.toFixed(2)}`);
     console.log(
-      `   Input: ${r.steps} × ${WINDOW_SIZE} × 7` +
+      `   Input: ${r.steps} × ${r.window} × ${r.inputShape[2]}` +
       ` (current${r.contexts.length ? ` + ${r.contexts.join(' + ')}` : ''})`
     );
     console.log(

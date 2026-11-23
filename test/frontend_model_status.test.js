@@ -1,6 +1,6 @@
 // Тесты состояния модели в public/index.html.
-// Фрагменты страницы (словарь причин, statusRow, ветка бейджа в renderRow и
-// renderTable) извлекаются из файла и выполняются с заглушками DOM, чтобы
+// Фрагменты страницы (словарь причин, statusRow, featuresFor, ветка бейджа в
+// renderRow и renderTable) извлекаются из файла и выполняются с заглушками DOM, чтобы
 // проверялись именно те строки, которые работают в браузере:
 //  - «модель есть, прогноза ещё нет» -> «Нет прогноза», а не «Нет модели»;
 //  - «модель сломана» (файл есть, но связка неполна) -> отдельная подпись и причина;
@@ -33,6 +33,13 @@ const statusBlock = (() => {
 })();
 
 const renderRowBody = between('const status = modelStatusOf(p.interval, p);', 'tr.innerHTML = `', 'renderRow');
+const featuresSrc = (() => {
+  const a = html.indexOf('function featuresFor(');
+  assert.ok(a >= 0, 'featuresFor не найден');
+  const end = html.indexOf('\n}\n', a);
+  assert.ok(end >= 0, 'конец featuresFor не найден');
+  return html.slice(a, end + 3);
+})();
 const renderTableSrc = (() => {
   const a = html.indexOf('function renderTable() {');
   assert.ok(a >= 0, 'renderTable не найден');
@@ -41,7 +48,7 @@ const renderTableSrc = (() => {
   return html.slice(a, end + 3);
 })();
 
-function buildUi() {
+function buildUi(cfgSrc = '{ threshold: 0.012, windowSize: 300, features: 7 }') {
   const factory = new Function(`
     const intervalsMap = new Map();      // результаты /api/intervals
     const predictionsMap = new Map();    // результаты /api/predict
@@ -49,7 +56,8 @@ function buildUi() {
     const INTERVALS = ['1m', '10m', '60m', '1D'];
     let selectedIntervals = INTERVALS.slice();
     const activeTicker = 'SBER';
-    const config = { threshold: 0.012, windowSize: 300, features: 7 };
+    const DEFAULT_CONFIG = { windowSize: 300, features: 7, featuresByInterval: {} };
+    const config = ${cfgSrc};
     const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const timeOf = (v) => String(v);
     const tblBody = {
@@ -58,6 +66,7 @@ function buildUi() {
       appendChild(row) { this.rows.push(row); },
     };
     ${statusBlock}
+    ${featuresSrc}
     function renderRow(p) {
       ${renderRowBody}
       return { interval: p.interval, shortStatus, statusCls, statusTitle, problemReason, pending, hasError, modelProblem };
@@ -67,7 +76,7 @@ function buildUi() {
     function clearTable() { tblBody.innerHTML = ''; tblBody.rows = []; }
     return {
       intervalsMap, predictionsMap, tblBody, renderTable, renderRow, statusRow,
-      modelStatusOf, modelReasonText, selectIntervals, clearTable,
+      modelStatusOf, modelReasonText, featuresFor, selectIntervals, clearTable,
     };
   `);
   const ui = factory();
@@ -93,11 +102,25 @@ const INTERVAL_INFO = {
   },
 };
 
-function uiWith(rows) {
-  const ui = buildUi();
+function uiWith(rows, cfgSrc) {
+  const ui = buildUi(cfgSrc);
   for (const row of rows) ui.intervalsMap.set(row.interval, row);
   return ui;
 }
+
+test('число признаков берётся из скейлера по интервалу, 7 — только запасной вариант', () => {
+  const ui = uiWith([INTERVAL_INFO.ok],
+    '{ threshold: 0.012, windowSize: 300, features: 7, featuresByInterval: { "1D": 9, "1m": 9 } }');
+  assert.equal(ui.featuresFor('1D'), 9);
+  assert.equal(ui.featuresFor('1m'), 9);
+  // интервал, о котором сервер ничего не сказал (старый ответ / тикер без OI)
+  assert.equal(ui.featuresFor('60m'), 7);
+});
+
+test('старый ответ сервера без featuresByInterval: показываем 7', () => {
+  const ui = uiWith([INTERVAL_INFO.ok]);
+  assert.equal(ui.featuresFor('1D'), 7);
+});
 
 test('модель есть, прогноза ещё нет: строка не помечается «Нет модели»', () => {
   const ui = uiWith([INTERVAL_INFO.ok]);

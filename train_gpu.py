@@ -26,9 +26,14 @@ train_gpu.py — обучение моделей (LSTM / linear) и экспор
   yur_net_z  — нетто-позиция юрлиц (FIZ/YUR-разрез MOEX ISS futoi), z-score
   fiz_net_z  — нетто-позиция физлиц, z-score
 OI привязывается as-of join к закрытию свечи (последний снимок ts <= close,
-5-минутные снимки, forward-fill через паузы). Свечи без OI (до 2023-11-16,
-embargo-окно последних 14 дней) получают нейтральный 0; статистики скейлера
+5-минутные снимки, forward-fill через паузы и через конец доступной истории).
+Нейтральный 0 получается только там, где снимков нет вообще: до 2023-11-16
+(начало истории futoi) и у тикеров без futoi-данных. Статистики скейлера
 считаются только по свечам, где OI реально есть.
+
+Важно: бесплатный доступ MOEX отдаёт futoi только до сегодня − 14 дней, поэтому
+свечи последних 14 дней (и весь живой инференс) получают последний доступный
+снимок, устаревший минимум на 14 дней.
 
 1m-свечи обучаются как обычный интервал; контексты — 10m/60m.
 
@@ -202,8 +207,11 @@ FEATURE_NAMES = [
 BASE_FEATURE_NAMES = list(FEATURE_NAMES)
 # Открытые позиции фьючерса на базовый актив (MOEX ISS futoi, группы FIZ/YUR).
 # Добавляются только для тикеров с futoi-маппингом и данными в open_interest.
+# карта должна совпадать с FUTOI_SECID в tickers.js: source of truth — там,
+# dict продублирован, потому что импорт JS из Python невозможен. SBER не включён:
+# SBRF — несуществующий код ISS, а futoi реального SBERF начинается с 2024-10.
 OI_FEATURE_NAMES = ["yur_net_z", "fiz_net_z"]
-FUTOI_SECID = {"IMOEX": "IMOEXF", "SBER": "SBRF"}
+FUTOI_SECID = {"IMOEX": "IMOEXF"}
 INPUT_SIZE = len(FEATURE_NAMES)
 
 
@@ -391,11 +399,12 @@ def load_oi(conn, ticker):
 def attach_oi(candles, interval, oi):
     """
     As-of join без заглядывания вперёд: к закрытию свечи (begin + длительность
-    интервала) берётся последний снимок OI с ts <= close. Паузы/выходные внутри
-    периода с данными закрываются forward-fill (bisect сам берёт последний
-    известный снимок). До первого снимка (история futoi с 2023-11-16) и в
-    embargo-окне последних 14 дней значения None → нейтральный 0 после
-    нормализации.
+    интервала) берётся последний снимок OI с ts <= close. Паузы/выходные и
+    хвост после последнего снимка закрываются forward-fill (bisect сам берёт
+    последний известный снимок), поэтому embargo-окно последних 14 дней
+    бесплатно доступной истории futoi получает устаревший, но последний
+    доступный снимок. None — только до первого снимка (история futoi с
+    2023-11-16) → нейтральный 0 после нормализации.
     """
     if oi is None:
         for c in candles:
@@ -510,8 +519,9 @@ def normalize_candles(candles, scaler):
     """
     Возвращает массив [len(candles)-1, F]: строка k соответствует свече k+1.
     F = 7 базовых признаков + 2 OI-признака, если скейлер содержит OI-статистики.
-    Свечи без OI (до 2023-11-16, embargo-окно, тикеры без futoi) получают
-    нейтральный 0 в OI-колонках.
+    Нейтральный 0 в OI-колонках — только там, где OI нет вовсе (свечи до
+    2023-11-16 и тикеры без futoi-данных); хвост после последнего снимка
+    attach_oi закрывает forward-fill.
     """
     n = len(candles)
     with_oi = "yur_net_mean" in scaler and "fiz_net_mean" in scaler
@@ -1411,16 +1421,36 @@ def main():
     parser.add_argument("--select", choices=["auto", "loss", "bal"], default="auto")
     parser.add_argument("--reuse-scaler", action="store_true")
     parser.add_argument("--arch", choices=["auto", "lstm", "linear"], default="auto")
+    parser.add_argument(
+        "--no-oi",
+        action="store_true",
+        help="игнорировать open_interest и обучаться только на базовых 7 признаках "
+             "(нужно для сравнения моделей с OI и без него)",
+    )
+    parser.add_argument(
+        "--models-dir",
+        default=None,
+        help="каталог для onnx/скейлеров/примеров (по умолчанию models). "
+             "Отдельный каталог позволяет обучать вариант для сравнения, "
+             "не перезаписывая боевые модели и их контекстные скейлеры",
+    )
     args = parser.parse_args()
 
     WINDOW_SIZE = args.window
     HORIZON = max(HORIZON_MIN, min(HORIZON_MAX, args.horizon))
     TICKER = str(args.ticker).strip().upper()
 
+    global OUT_DIR
+    if args.models_dir:
+        OUT_DIR = args.models_dir if os.path.isabs(args.models_dir) else os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), args.models_dir
+        )
+    os.makedirs(OUT_DIR, exist_ok=True)
+
     # OI-признаки включаются только для тикеров с futoi-маппингом и реальными
     # данными в open_interest; остальные тикеры обучаются на базовых 7 признаках.
     use_oi = False
-    if TICKER in FUTOI_SECID:
+    if not args.no_oi and TICKER in FUTOI_SECID:
         conn = get_db_conn()
         try:
             use_oi = oi_has_data(conn, TICKER)
@@ -1434,8 +1464,6 @@ def main():
     INTERVALS = [s.strip() for s in args.intervals.split(",") if s.strip()]
     if not INTERVALS:
         raise SystemExit("Не указаны интервалы для обучения")
-    requested_intervals = list(INTERVALS)
-    INTERVALS = order_intervals(INTERVALS)
     requested_intervals = list(INTERVALS)
     INTERVALS = order_intervals(INTERVALS)
 
@@ -1466,7 +1494,12 @@ def main():
     log(f"Тикер: {TICKER} | Интервалы: {', '.join(INTERVALS)}")
     log(f"Фич: {INPUT_SIZE} ({', '.join(FEATURE_NAMES)})")
     if use_oi:
-        log(f"OI: futoi {FUTOI_SECID[TICKER]}, нетто YUR/FIZ; без OI — нейтральный 0")
+        log(
+            f"OI: futoi {FUTOI_SECID[TICKER]}, нетто YUR/FIZ; "
+            "до первого снимка — нейтральный 0, после последнего — forward-fill"
+        )
+    elif args.no_oi and TICKER in FUTOI_SECID:
+        log("OI: выключен флагом --no-oi — обучение на базовых 7 признаках")
     elif TICKER in FUTOI_SECID:
         log("OI: данных в open_interest нет — обучение на базовых признаках")
     log(f"Окно: {WINDOW_SIZE} (текущая свеча → история) | горизонт: {HORIZON} | "
