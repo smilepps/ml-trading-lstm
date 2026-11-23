@@ -10,7 +10,7 @@ train_gpu.py — обучение моделей (LSTM / linear) и экспор
 для 1D — только base. Окна выровнены по времени закрытия текущей base-свечи:
 старшие свечи берутся только полностью закрытые, без заглядывания в будущее.
 Внутри LSTM каждое окно разворачивается в хронологический порядок.
-Даты в выборку не входят — только 7 чисел на свечу (9 для тикеров с OI).
+Даты в выборку не входят — только 7 чисел на свечу (9, если включён OI).
 
 Признаки (7):
   ret_z      — лог-доходность close к предыдущему close, z-score по train
@@ -21,10 +21,15 @@ train_gpu.py — обучение моделей (LSTM / linear) и экспор
   dow_z      — день недели (ISODOW 1..7), z-score по train
   hour_z     — час свечи (0..23, московское время), z-score по train
 
-Для тикеров с futoi-маппингом (IMOEX → IMOEXF) и данными в open_interest
-добавляются ещё 2 признака открытых позиций фьючерса на базовый актив:
+Признаки открытых позиций фьючерса на базовый актив добавляются только по флагу
+--with-oi, и только если у тикера есть futoi-маппинг (IMOEX → IMOEXF) и данные
+в open_interest:
   yur_net_z  — нетто-позиция юрлиц (FIZ/YUR-разрез MOEX ISS futoi), z-score
   fiz_net_z  — нетто-позиция физлиц, z-score
+По умолчанию OI выключен: на тесте 9-признаковые модели не улучшили ни один
+интервал (60m: specificity 64.9% → 9.4%), поэтому боевые модели — базовые
+7 признаков на свечу.
+
 OI привязывается as-of join к закрытию свечи (последний снимок ts <= close,
 5-минутные снимки, forward-fill через паузы и через конец доступной истории).
 Нейтральный 0 получается только там, где снимков нет вообще: до 2023-11-16
@@ -53,7 +58,7 @@ usage:
                       [--dropout 0.2] [--lr 0.001] [--weight-decay 0]
                       [--patience 10] [--balance | --no-balance]
                       [--select auto|loss|bal]
-                      [--reuse-scaler] [--arch auto|lstm|linear]
+                      [--reuse-scaler] [--arch auto|lstm|linear] [--with-oi] [--models-dir DIR]
 
 Порядок интервалов важен: старшие интервалы должны обучаться раньше младших,
 чтобы их обновлённые скейлеры использовались как контекст.
@@ -71,6 +76,12 @@ usage:
 --arch linear    — линейная модель по 19 pooled-признакам вместо LSTM
                    (для маленьких выборок). По умолчанию auto: linear для
                    интервала без контекстов с train < 5000 окон (1D).
+--with-oi        — добавить признаки открытых позиций (yur_net_z, fiz_net_z) из
+                   open_interest; по умолчанию выключено, потому что 9-признаковые
+                   модели не превзошли 7-признаковые ни на одном интервале;
+--models-dir DIR — каталог для onnx/скейлеров/примеров (по умолчанию models).
+                   Нужен, чтобы обучать вариант для сравнения, не перезаписывая
+                   боевые модели и их контекстные скейлеры.
 """
 
 import argparse
@@ -1422,10 +1433,10 @@ def main():
     parser.add_argument("--reuse-scaler", action="store_true")
     parser.add_argument("--arch", choices=["auto", "lstm", "linear"], default="auto")
     parser.add_argument(
-        "--no-oi",
+        "--with-oi",
         action="store_true",
-        help="игнорировать open_interest и обучаться только на базовых 7 признаках "
-             "(нужно для сравнения моделей с OI и без него)",
+        help="добавить признаки открытых позиций (yur_net_z, fiz_net_z) из open_interest; "
+             "по умолчанию выключено: боевые модели обучаются на базовых 7 признаках",
     )
     parser.add_argument(
         "--models-dir",
@@ -1447,10 +1458,11 @@ def main():
         )
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    # OI-признаки включаются только для тикеров с futoi-маппингом и реальными
-    # данными в open_interest; остальные тикеры обучаются на базовых 7 признаках.
+    # OI-признаки включаются только по флагу --with-oi, только для тикеров с
+    # futoi-маппингом и реальными данными в open_interest. По умолчанию выключено:
+    # строки в БД есть, но 9-признаковые модели на тесте лучше не оказались.
     use_oi = False
-    if not args.no_oi and TICKER in FUTOI_SECID:
+    if args.with_oi and TICKER in FUTOI_SECID:
         conn = get_db_conn()
         try:
             use_oi = oi_has_data(conn, TICKER)
@@ -1498,10 +1510,14 @@ def main():
             f"OI: futoi {FUTOI_SECID[TICKER]}, нетто YUR/FIZ; "
             "до первого снимка — нейтральный 0, после последнего — forward-fill"
         )
-    elif args.no_oi and TICKER in FUTOI_SECID:
-        log("OI: выключен флагом --no-oi — обучение на базовых 7 признаках")
+    elif args.with_oi and TICKER in FUTOI_SECID:
+        log(f"OI: --with-oi указан, но в open_interest нет строк {TICKER} — базовые признаки")
+    elif args.with_oi:
+        log(f"OI: --with-oi указан, но у {TICKER} нет futoi-фьючерса — базовые признаки")
     elif TICKER in FUTOI_SECID:
-        log("OI: данных в open_interest нет — обучение на базовых признаках")
+        log("OI: флаг --with-oi не указан — обучение на базовых 7 признаках")
+    if use_oi and not args.models_dir:
+        log("OI: --models-dir не указан — 9-признаковые артефакты перезапишут боевые в models/")
     log(f"Окно: {WINDOW_SIZE} (текущая свеча → история) | горизонт: {HORIZON} | "
         f"базовый порог: {THRESHOLD * 100:.2f}% (прогрессивный по интервалу)")
     log("Контексты: " + ", ".join(
