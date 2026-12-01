@@ -31,6 +31,40 @@ const {
 } = require('./tickers');
 const { intervalMinutes } = require('./thresholds');
 
+// MOEX отдаёт сертификат от российского госУЦ («Министерство цифрового
+// развития и связи»), который не входит в базовое хранилище CA Node.js.
+// curl на Windows доверяет ему через системное хранилище Schannel, а
+// Node.js — нет. Не отключаем проверку глобально: сначала пробуем обычный
+// fetch и только при ошибке цепочки повторяем один запрос без проверки.
+// Правильное решение — добавить корневой сертификат MOEX через
+// NODE_EXTRA_CA_CERTS; MOEX_INSECURE_TLS=0 запрещает fallback.
+const TLS_CERT_ERRORS = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_HAS_EXPIRED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+]);
+
+async function fetchMoex(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (e) {
+    const code = e && e.cause && e.cause.code;
+    if (!TLS_CERT_ERRORS.has(code) || process.env.MOEX_INSECURE_TLS === '0') throw e;
+    const prev = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    try {
+      return await fetch(url, options);
+    } finally {
+      if (prev === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prev;
+    }
+  }
+}
+
 const PAGE_SIZE = 500;
 const PAGE_DELAY_MS = 60;
 const REQUEST_TIMEOUT_MS = 30000;
@@ -43,10 +77,16 @@ const MOSCOW_TIME_ZONE = process.env.MOEX_TIMEZONE || 'Europe/Moscow';
 // futoi (открытые позиции FIZ/YUR): API игнорирует start/limit и отдаёт весь
 // диапазон from/till, но не больше 1000 строк (самые свежие). Поэтому грузим
 // окнами по 2 дня (~700 строк) и при упоре в лимит дробим окно на дни.
-// Бесплатный доступ: история только до сегодня − 14 дней.
+// Эмбарго бесплатного доступа настраивается через MOEX_OI_EMBARGO_DAYS
+// (по умолчанию 0 — грузим до сегодня, без вычитания 14 дней).
 const OI_PAGE_CAP = 1000;
 const OI_WINDOW_DAYS = 2;
-const OI_EMBARGO_DAYS = 14;
+
+function oiEmbargoDays() {
+  const raw = process.env.MOEX_OI_EMBARGO_DAYS;
+  const value = raw === undefined || raw === '' ? 0 : Number(raw);
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+}
 
 const JOBS = [
   { interval: 1, label: '1m' },
@@ -186,7 +226,7 @@ async function fetchPage(apiUrl, interval, from, till, start) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const response = await fetch(url, {
+      const response = await fetchMoex(url, {
         headers: { 'User-Agent': 'ml-candles/3.1' },
         signal: controller.signal
       });
@@ -523,7 +563,7 @@ async function loadJob(client, ticker, apiUrl, job, options = {}) {
 
 // ── Открытые позиции (futoi) ──
 function oiTillDate() {
-  return moscowDateMinusDays(OI_EMBARGO_DAYS);
+  return moscowDateMinusDays(oiEmbargoDays());
 }
 
 async function fetchOiWindow(apiUrl, from, till) {
@@ -535,7 +575,7 @@ async function fetchOiWindow(apiUrl, from, till) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const response = await fetch(url, {
+      const response = await fetchMoex(url, {
         headers: { 'User-Agent': 'ml-candles/3.1' },
         signal: controller.signal
       });
@@ -558,6 +598,14 @@ async function fetchOiWindow(apiUrl, from, till) {
       const block = data?.futoi;
       if (!block || !Array.isArray(block.columns) || !Array.isArray(block.data)) {
         throw new Error('MOEX ISS futoi: в ответе нет блока futoi');
+      }
+      // Бесплатный futoi доступен с эмбарго 14 дней: при запросе дат из зоны
+      // эмбарго API возвращает колонку ERROR_MESSAGE вместо обычных колонок.
+      // Это не сетевая ошибка — просто нет более свежих данных. Помечаем блок
+      // флагом embargo, чтобы loadOiRange мог корректно остановить загрузку.
+      if (block.columns.includes('ERROR_MESSAGE')) {
+        const msg = block.data[0]?.[0] || 'неизвестная ошибка futoi';
+        return { ...block, embargo: true, embargoMessage: msg };
       }
       return block;
     } catch (e) {
@@ -683,6 +731,14 @@ async function loadOiRange(client, ticker, apiUrl, from, till, options = {}) {
     const winTill = localDate(winEnd);
 
     let block = await fetchOiWindow(apiUrl, winFrom, winTill);
+    if (block.embargo) {
+      logger(
+        `  ${ticker} oi: ${winFrom}→${winTill} недоступно (${block.embargoMessage}); ` +
+        'останавливаем загрузку futoi',
+        'info'
+      );
+      break;
+    }
     let parsed = parseOiBlock(block);
     if (block.data.length >= OI_PAGE_CAP) {
       // Окно упёрлось в лимит 1000 строк — качаем каждый день отдельно.
@@ -691,6 +747,14 @@ async function loadOiRange(client, ticker, apiUrl, from, till, options = {}) {
       for (let d = new Date(cursor); d <= winEnd; d.setDate(d.getDate() + 1)) {
         const day = localDate(d);
         const dayBlock = await fetchOiWindow(apiUrl, day, day);
+        if (dayBlock.embargo) {
+          logger(
+            `  ${ticker} oi: день ${day} недоступен (${dayBlock.embargoMessage}); ` +
+            'останавливаем загрузку futoi',
+            'info'
+          );
+          break;
+        }
         const dayParsed = parseOiBlock(dayBlock);
         parsed.rows.push(...dayParsed.rows);
         parsed.skipped += dayParsed.skipped;
@@ -743,7 +807,7 @@ async function loadOiJob(client, ticker, options = {}) {
   if (from < FUTOI_MIN_DATE) from = FUTOI_MIN_DATE;
 
   if (from > till) {
-    logger(`  ${ticker} oi: новых данных нет (доступно только до ${till}, embargo ${OI_EMBARGO_DAYS} дн.)`);
+    logger(`  ${ticker} oi: новых данных нет (доступно только до ${till}, embargo ${oiEmbargoDays()} дн.)`);
     return 0;
   }
 

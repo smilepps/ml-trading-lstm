@@ -15,6 +15,13 @@ services:
       - "127.0.0.1:${DOCKER_PORT:-3000}:3000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     volumes:
       - ./models:/app/models
       - ./train_gpu.py:/app/train_gpu.py:ro

@@ -12,6 +12,9 @@
 !inference_v4.js
 !thresholds.js
 !thresholds.json
+!alerts.js
+!smart_money.js
+!local_security.js
 !predict.js
 !run_python.js
 !confidence_report_v4.py

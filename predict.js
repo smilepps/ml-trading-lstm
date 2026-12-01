@@ -16,9 +16,10 @@ const {
   predictWithModel,
 } = require('./inference_v4');
 const thresholds = require('./thresholds');
+const { validateTicker } = require('./tickers');
 
 const interval = String(process.argv[2] || '').trim();
-const ticker = (process.argv[3] || process.env.TICKER || 'IMOEX').toUpperCase();
+const ticker = validateTicker(process.argv[3] || process.env.TICKER || 'IMOEX');
 const envBaseThreshold = parseFloat(process.env.THRESHOLD || '0.003');
 if (!Number.isFinite(envBaseThreshold) || envBaseThreshold <= 0) {
   throw new Error('THRESHOLD must be a positive number (e.g. 0.003)');

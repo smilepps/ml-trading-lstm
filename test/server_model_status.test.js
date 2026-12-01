@@ -86,6 +86,17 @@ function buildServer() {
       if (name === './refresh_data') return { refreshTicker: async () => {} };
       if (name === './inference_v4') return fakeInf;
       if (name === './thresholds') return thresholds;
+      if (name === './alerts') {
+        return {
+          AlertEngine: class {
+            setBroadcast() {}
+            getStatus() { return { enabled: false }; }
+            check() { return []; }
+          },
+        };
+      }
+      if (name === './smart_money') return { loadSmartMoney: async () => ({ rows: [] }) };
+      if (name === './local_security') return () => {};
       throw new Error(name);
     },
   };

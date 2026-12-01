@@ -309,9 +309,13 @@ def write_json_atomic(path, payload):
 
 
 def get_db_conn():
-    return psycopg2.connect(
-        os.environ.get("DB", "postgresql://smile:5ty765@127.0.0.1:5432/main")
-    )
+    dsn = os.environ.get("DB")
+    if not dsn:
+        raise RuntimeError(
+            "Не задан DSN подключения к БД: задайте переменную окружения DB "
+            "(например, в .env) в формате postgresql://user:pass@host:port/db"
+        )
+    return psycopg2.connect(dsn)
 
 
 def load_candles(conn, interval, ticker, quiet=False):

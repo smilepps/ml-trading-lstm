@@ -148,8 +148,15 @@ test('parseCliArgs понимает --no-oi', () => {
   assert.equal(refresh.parseCliArgs([]).noOi, false);
 });
 
-test('oiTillDate учитывает 14-дневное embargo бесплатного доступа', () => {
+test('oiTillDate по умолчанию — сегодня (без вычитания 14 дней)', () => {
+  delete process.env.MOEX_OI_EMBARGO_DAYS;
+  assert.equal(refresh.oiTillDate(), refresh.moscowToday());
+});
+
+test('oiTillDate учитывает embargo из MOEX_OI_EMBARGO_DAYS', () => {
+  process.env.MOEX_OI_EMBARGO_DAYS = '14';
   assert.equal(refresh.oiTillDate(), refresh.moscowDateMinusDays(14));
+  delete process.env.MOEX_OI_EMBARGO_DAYS;
 });
 
 test('parseOiBlock разбирает снимки FIZ/YUR и пропускает строки-ошибки API', () => {

@@ -16,10 +16,13 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { Client, Pool } = require('pg');
 
-const { ensureSchema, listTickers, ensureTicker, removeTicker, validateTicker } = require('./tickers');
+const { ensureSchema, listTickers, ensureTicker, removeTicker, validateTicker, futoiSecid } = require('./tickers');
 const { refreshTicker } = require('./refresh_data');
 const inf = require('./inference_v4');
 const thresholds = require('./thresholds');
+const { AlertEngine } = require('./alerts');
+const { loadSmartMoney } = require('./smart_money');
+const localSecurity = require('./local_security');
 
 const app = express();
 const server = http.createServer(app);
@@ -84,6 +87,24 @@ let sseClients = [];
 let sseHeartbeat = null;
 const SSE_HEARTBEAT_MS = 25000;
 
+// ── Движок торговых алертов ──
+// Стратегия: ведущий сигнал 10m (горизонт 100 минут), подтверждение 1m.
+// Параметры подобраны out-of-sample бэктестом strategy_10m.py; см. README.
+const alertEngine = new AlertEngine({
+  enabled: process.env.ALERT_ENABLED !== 'false',
+  confidenceThreshold: parseFloat(process.env.ALERT_CONFIDENCE || '0.55'),
+  confidence10Threshold: parseFloat(process.env.ALERT_CONFIDENCE_10M || '0.55'),
+  cooldownMs: parseInt(process.env.ALERT_COOLDOWN_MIN || '15', 10) * 60 * 1000,
+  trendFilter: process.env.ALERT_TREND_FILTER || 'off',
+  stopMultiplier: parseFloat(process.env.ALERT_STOP_MULT || '1.0'),
+  maxHoldMinutes: parseInt(process.env.ALERT_MAX_HOLD_MIN || '100', 10),
+  costPerSide: parseFloat(process.env.ALERT_COST_PER_SIDE || '0.0001'),
+  maxBreakeven: parseFloat(process.env.ALERT_MAX_BREAKEVEN || '0.58'),
+  sessionOnly: process.env.ALERT_SESSION_ONLY !== 'false',
+  onePosition: process.env.ALERT_ONE_POSITION !== 'false',
+});
+alertEngine.setBroadcast((msg) => broadcast(msg));
+
 const pool = new Pool({
   connectionString: process.env.DB,
   max: 8,
@@ -107,7 +128,8 @@ let monitorBusy = false;
 let monitorLastTick = null;
 let monitorSleep = SLEEP_MS;
 const monitorRefreshCooldown = new Map(); // ticker -> last refresh timestamp
-const MONITOR_REFRESH_MIN_MS = 5 * 60 * 1000; // не чаще раза в 5 минут
+const MONITOR_REFRESH_MIN_MS = positiveIntEnv('MONITOR_REFRESH_MIN_MS', 1) * 60 * 1000; // не чаще раза в N минут
+const monitorErrorDedup = new Map(); // key -> last logged error message (чтобы не спамить UI одинаковыми fetch failed)
 
 // ── Утилиты ──
 function logKey(ticker, interval) {
@@ -508,6 +530,38 @@ async function listIntervals(client, ticker) {
     });
 }
 
+// Свеча считается устаревшей, если её закрытие произошло больше чем на столько
+// минут назад относительно текущего времени (с учётом длины интервала).
+const CANDLE_STALE_MIN = positiveIntEnv('CANDLE_STALE_MIN', 5);
+
+// Минуты, на которые закрытие последней свечи отстаёт от текущего времени.
+// Отрицательное значение — свеча ещё не закрылась (идёт формирование).
+// null — нет данных о свече или неизвестный интервал.
+function candleBehindMinutes(lastBegin, interval) {
+  if (!lastBegin) return null;
+  const begin = lastBegin instanceof Date ? lastBegin : new Date(lastBegin);
+  if (Number.isNaN(begin.getTime())) return null;
+  const minutes = thresholds.INTERVAL_MINUTES[String(interval || '').trim()];
+  if (!minutes) return null;
+  const expectedCloseMs = begin.getTime() + minutes * 60000;
+  return Math.round((Date.now() - expectedCloseMs) / 60000);
+}
+
+// Устарела ли последняя свеча. Для 1D порог увеличен до суток, а на выходных
+// (рынок закрыт) 1D не помечается устаревшей.
+function isCandleStale(lastBegin, interval) {
+  const behind = candleBehindMinutes(lastBegin, interval);
+  if (behind == null) return false;
+  const limit = interval === '1D' ? Math.max(CANDLE_STALE_MIN, 24 * 60) : CANDLE_STALE_MIN;
+  if (behind <= limit) return false;
+  if (interval === '1D') {
+    const dow = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Moscow', weekday: 'short' })
+      .format(new Date());
+    if (dow === 'Sat' || dow === 'Sun') return false;
+  }
+  return true;
+}
+
 async function predictOne(client, ticker, interval) {
   const requested = String(interval || '').trim();
   const key = logKey(ticker, requested);
@@ -539,6 +593,8 @@ async function predictOne(client, ticker, interval) {
       confidence: r.confidence,
       lastClose: r.lastClose,
       lastBegin: formatBegin(r.lastBegin),
+      candleBehindMin: candleBehindMinutes(r.lastBegin, requested),
+      candleStale: isCandleStale(r.lastBegin, requested),
       threshold: r.threshold,
       thresholdBase: r.thresholdBase,
       thresholdHorizon: r.thresholdHorizon,
@@ -764,7 +820,8 @@ async function runRefresh(ticker) {
           };
           broadcastRefresh();
         }
-        if (/готово/.test(line) || /Ошибка|ошибка/.test(line)) pushLog(/Ошибка|ошибка/.test(line) ? 'error' : 'info', line);
+        const isError = /Ошибка|ошибка/.test(line);
+        if (isError || /готово/.test(line)) pushLog(isError ? 'error' : 'info', line);
       }
     );
 
@@ -812,11 +869,12 @@ function findPython() {
     if (Date.now() - cachedPythonAt < PYTHON_MISS_CACHE_MS) return null;
   }
 
+  const home = process.env.USERPROFILE || process.env.HOME || '';
   const candidates = [
     process.env.PYTHON,
     'C:\\ProgramData\\miniconda3\\python.exe',
-    'C:\\Users\\memor\\anaconda3\\python.exe',
-    'C:\\Users\\memor\\miniconda3\\python.exe',
+    home && path.join(home, 'anaconda3', 'python.exe'),
+    home && path.join(home, 'miniconda3', 'python.exe'),
     'C:\\Python311\\python.exe',
     'C:\\Python310\\python.exe',
     'C:\\Python312\\python.exe',
@@ -862,6 +920,10 @@ function trainStatus() {
 }
 
 // ── Express ──
+// Локальная панель: отклоняем посторонние Host/Origin и простые межсайтовые
+// запросы до раздачи статики и API. POST-запросы дашборда помечены заголовком
+// X-Requested-With (см. fetchJson в public/index.html).
+app.use(localSecurity);
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
 
@@ -929,6 +991,29 @@ app.delete('/api/tickers/:ticker', wrap(async (req, res) => {
   invalidateIntervalCache(ticker);
   broadcast({ type: 'tickers_changed' });
   res.json({ deleted: true, ticker });
+}));
+
+// Умные деньги: открытые позиции юрлиц (YUR) и физлиц (FIZ) из open_interest.
+// date=YYYY-MM-DD позволяет посмотреть срез на конец выбранного торгового дня.
+app.get('/api/smart-money', wrap(async (req, res) => {
+  const date = req.query.date ? String(req.query.date).trim() : null;
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return res.status(400).json({ error: 'date должен быть в формате YYYY-MM-DD' });
+  }
+  const data = await withClient((client) => loadSmartMoney(client, { date }));
+  res.json(data);
+}));
+
+// Догрузка futoi для всех тикеров, у которых есть фьючерс. Ставит их в общую
+// очередь refresh — по завершении клиент получит refresh_done и перечитает
+// таблицу «Умные деньги».
+app.post('/api/smart-money/refresh', wrap(async (req, res) => {
+  const tickers = await withClient((client) => listTickers(client));
+  const targets = tickers
+    .map((t) => t.ticker)
+    .filter((ticker) => Boolean(futoiSecid(ticker)));
+  for (const ticker of targets) enqueueRefresh(ticker);
+  res.json({ started: targets.length > 0, tickers: targets });
 }));
 
 // Конфигурация
@@ -1250,25 +1335,42 @@ async function monitorTick() {
       const manualBusy = refreshState.running &&
         (refreshState.current?.currentTicker === item.ticker ||
           refreshState.queue.includes(item.ticker));
-      if (!manualBusy && now - lastRefresh >= MONITOR_REFRESH_MIN_MS) {
+      if (!manualBusy && now - lastRefresh >= MONITOR_REFRESH_MIN_MS - 1500) {
         // Ставим cooldown до запуска: тик может длиться дольше интервала таймера.
         monitorRefreshCooldown.set(item.ticker, now);
         try {
           await refreshTicker(monitorClient, item, {
             incremental: true,
+            // В минутном цикле не ищем пропуски — это дорого и шумит в логе.
+            // Дозагрузка свежих свечей идёт инкрементом, а полноценный поиск
+            // дыр можно запустить вручную/по расписанию.
+            gaps: false,
             // В дашборд попадают только проблемы, иначе лог шумит каждые 5 минут.
+            // Дедуплицируем: одну и ту же ошибку логируем не чаще раза в 10 мин.
             logger: (msg, level) => {
               if (level === 'error' || level === 'warn') {
+                // Ключ только по тикеру: за 10 мин логируем первую ошибку обновления
+                // для тикера, независимо от интервала и текста сообщения.
+                const key = `refresh|${item.ticker}`;
+                const prev = monitorErrorDedup.get(key);
+                if (prev && Date.now() - prev.ts < MONITOR_ISSUE_REPEAT_MS) return;
+                monitorErrorDedup.set(key, { msg, ts: Date.now() });
                 pushLog(level, `Монитор ${item.ticker}: ${msg}`);
               }
             },
           });
           invalidateIntervalCache(item.ticker);
         } catch (e) {
-          pushLog('warn', `Монитор: не удалось обновить свечи ${item.ticker}: ${e.message}`);
+          const key = `refreshcatch|${item.ticker}`;
+          const prev = monitorErrorDedup.get(key);
+          if (!prev || Date.now() - prev.ts >= MONITOR_ISSUE_REPEAT_MS) {
+            monitorErrorDedup.set(key, { msg: e.message, ts: Date.now() });
+            pushLog('warn', `Монитор: не удалось обновить свечи ${item.ticker}: ${e.message}`);
+          }
         }
       }
       const intervals = await listIntervals(monitorClient, item.ticker);
+      const tickerPredictions = new Map();
       for (const info of intervals) {
         const prediction = await predictOne(monitorClient, item.ticker, info.interval);
         if (prediction.error) {
@@ -1277,8 +1379,12 @@ async function monitorTick() {
             reason: prediction.errorReason || 'predict_failed',
             error: prediction.error,
           });
+        } else {
+          tickerPredictions.set(info.interval, prediction);
         }
       }
+      // Алерты входа: ведущий сигнал 10m + подтверждение 1m (60m опционален).
+      alertEngine.check(item.ticker, tickerPredictions);
     }
   } catch (e) {
     pushLog('error', `Монитор: ${e.message}`);
@@ -1293,13 +1399,24 @@ async function monitorTick() {
 
 function startMonitor() {
   if (monitorTimer) return;
-  monitorTimer = setInterval(monitorTick, monitorSleep);
-  pushLog('info', `Монитор запущен: интервал ${monitorSleep} мс (${INTERVAL_ORDER.join(', ')})`);
-  monitorTick();
+  pushLog('info', `Монитор запущен: обновление в первую секунду каждой минуты (${INTERVAL_ORDER.join(', ')})`);
+  scheduleMonitorTick();
+}
+
+// Планирует следующий тик так, чтобы он срабатывал в первую секунду каждой
+// минуты (на границе минуты по часам сервера), а не через N секунд после старта.
+function scheduleMonitorTick() {
+  const delay = monitorSleep - (Date.now() % monitorSleep);
+  monitorTimer = setTimeout(() => {
+    monitorTick().finally(() => {
+      // Если монитор не остановили, пока шёл тик, планируем следующий.
+      if (monitorTimer) scheduleMonitorTick();
+    });
+  }, delay);
 }
 
 function stopMonitor() {
-  if (monitorTimer) clearInterval(monitorTimer);
+  if (monitorTimer) clearTimeout(monitorTimer);
   monitorTimer = null;
   if (monitorClient) {
     monitorClient.end().catch(() => {});
@@ -1320,6 +1437,87 @@ app.post('/api/monitor/stop', wrap(async (req, res) => {
 
 app.get('/api/monitor/status', wrap(async (req, res) => {
   res.json(monitorStatus());
+}));
+
+// ── Алерты ──
+app.get('/api/alerts/status', wrap(async (req, res) => {
+  res.json(alertEngine.getStatus());
+}));
+
+app.post('/api/alerts/toggle', wrap(async (req, res) => {
+  const enabled = req.body && req.body.enabled !== undefined ? Boolean(req.body.enabled) : !alertEngine.getStatus().enabled;
+  alertEngine.setEnabled(enabled);
+  pushLog('info', `Алерты ${enabled ? 'включены' : 'выключены'}`);
+  res.json({ enabled, status: alertEngine.getStatus() });
+}));
+
+app.post('/api/alerts/confidence', wrap(async (req, res) => {
+  const value = req.body && req.body.confidence != null ? Number(req.body.confidence) : null;
+  if (value == null || !Number.isFinite(value) || value <= 0 || value > 1) {
+    return res.status(400).json({ error: 'confidence должен быть числом от 0 до 1 (например, 0.55)' });
+  }
+  const ok = alertEngine.setConfidenceThreshold(value);
+  if (!ok) return res.status(400).json({ error: 'не удалось установить порог уверенности' });
+  pushLog('info', `Порог уверенности алертов установлен: ${(value * 100).toFixed(0)}%`);
+  res.json({ confidence: value, status: alertEngine.getStatus() });
+}));
+
+app.post('/api/alerts/cooldown', wrap(async (req, res) => {
+  const minutes = req.body && req.body.minutes != null ? Number(req.body.minutes) : null;
+  if (minutes == null || !Number.isFinite(minutes) || minutes < 0) {
+    return res.status(400).json({ error: 'minutes должен быть неотрицательным числом' });
+  }
+  const ok = alertEngine.setCooldownMinutes(minutes);
+  if (!ok) return res.status(400).json({ error: 'не удалось установить кулдаун' });
+  pushLog('info', `Кулдаун алертов установлен: ${minutes} мин`);
+  res.json({ cooldownMinutes: minutes, status: alertEngine.getStatus() });
+}));
+
+// Изменение параметров стратегии на лету. Поля необязательны: меняются только
+// переданные. Значения валидируются сеттерами AlertEngine.
+app.post('/api/alerts/config', wrap(async (req, res) => {
+  const body = req.body || {};
+  const applied = {};
+  const failed = [];
+
+  const apply = (name, fn, value) => {
+    if (value == null) return;
+    if (fn.call(alertEngine, value)) applied[name] = value;
+    else failed.push(name);
+  };
+
+  apply('confidence', alertEngine.setConfidenceThreshold, body.confidence);
+  apply('confidence10', alertEngine.setConfidence10Threshold, body.confidence10);
+  apply('trendFilter', alertEngine.setTrendFilter, body.trendFilter);
+  apply('stopMultiplier', alertEngine.setStopMultiplier, body.stopMultiplier);
+  apply('maxHoldMinutes', alertEngine.setMaxHoldMinutes, body.maxHoldMinutes);
+  apply('costPerSide', alertEngine.setCostPerSide, body.costPerSide);
+  apply('maxBreakeven', alertEngine.setMaxBreakeven, body.maxBreakeven);
+  apply('cooldownMinutes', alertEngine.setCooldownMinutes, body.cooldownMinutes);
+  if (body.onePosition != null) {
+    alertEngine.setOnePosition(body.onePosition);
+    applied.onePosition = alertEngine.onePosition;
+  }
+  if (body.sessionOnly != null) {
+    alertEngine.setSessionOnly(body.sessionOnly);
+    applied.sessionOnly = alertEngine.sessionOnly;
+  }
+  if (body.enabled != null) {
+    alertEngine.setEnabled(body.enabled);
+    applied.enabled = alertEngine.enabled;
+  }
+
+  if (failed.length) {
+    return res.status(400).json({ error: `не удалось установить: ${failed.join(', ')}`, applied });
+  }
+  pushLog('info', `Параметры алертов обновлены: ${Object.keys(applied).join(', ') || 'нет'}`);
+  res.json({ applied, status: alertEngine.getStatus() });
+}));
+
+app.post('/api/alerts/test', wrap(async (req, res) => {
+  const alerts = await alertEngine.test();
+  pushLog('info', `Тестовое уведомление отправлено (${alerts.length} алерт)`);
+  res.json({ sent: true, alerts });
 }));
 
 // SSE

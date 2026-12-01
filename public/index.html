@@ -136,6 +136,22 @@ details.sample-wrap[open] > summary::before { content: "▾"; }
 .level-debug .log-level { color: var(--debug); }
 .level-debug .log-msg { color: var(--debug); }
 #log:not(.show-debug) .level-debug { display: none; }
+/* Умные деньги (futoi FIZ/YUR) */
+.smart-wrap { margin-top: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.smart-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border-soft); }
+.smart-head strong { font-size: 0.9rem; letter-spacing: 0.25px; }
+.smart-head .spacer { margin-left: auto; }
+.smart-table { margin-top: 0; border: none; border-radius: 0; }
+.smart-table th, .smart-table td { padding: 7px 9px; font-size: 0.76rem; }
+.smart-table th { white-space: normal; }
+.smart-table thead tr:first-child th { text-align: center; }
+.smart-table th.smart-yur { color: var(--accent-strong); border-bottom-color: rgba(200,169,110,0.28); }
+.smart-table th.smart-fiz { color: var(--muted); }
+.smart-table td.smart-num { text-align: right; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; line-height: 1.35; }
+.smart-table td.smart-signal { white-space: nowrap; }
+.smart-head #smartHint { flex: 1 1 240px; min-width: 0; }
+.smart-head #btnSmart { flex: 0 0 auto; }
+.smart-note { padding: 8px 14px; border-top: 1px solid var(--border-soft); color: var(--muted); font-size: 0.72rem; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -176,6 +192,7 @@ details.sample-wrap[open] > summary::before { content: "▾"; }
     <button class="btn" id="btnRefresh">Загрузить свечи</button>
     <button class="btn primary" id="btnTrain">Обучить модели</button>
     <button class="btn" id="btnMonitor">Монитор</button>
+    <button class="btn" id="btnAlerts">Алерты</button>
     <button class="btn danger" id="btnRestartServer" title="Перезапустить сервер">Перезапуск сервера</button>
   </div>
 </div>
@@ -191,6 +208,7 @@ details.sample-wrap[open] > summary::before { content: "▾"; }
 <div class="kv" style="margin-bottom:14px;">
   <div><span class="l">Обучение</span><span class="v badge" id="trainStatus">Готов</span></div>
   <div><span class="l">Монитор</span><span class="v badge" id="monStatus">Выключен</span></div>
+  <div><span class="l">Алерты</span><span class="v badge" id="alertStatus">Выключены</span></div>
   <div><span class="l">Свечи</span><span class="v badge" id="refreshStatus">Готовы</span></div>
   <div><span class="l">Последнее обновление</span><span class="v" id="lastUpd" style="font-size:0.9rem;">—</span></div>
 </div>
@@ -212,11 +230,70 @@ details.sample-wrap[open] > summary::before { content: "▾"; }
       <th>Цель Down</th>
       <th>Обновлён</th>
       <th>Статус</th>
+      <th>Свечи</th>
     </tr>
   </thead>
   <tbody id="tblBody">
   </tbody>
 </table>
+</div>
+
+<div class="smart-wrap" id="allTickersWrap">
+  <div class="smart-head">
+    <strong>Прогнозы по всем тикерам</strong>
+    <span class="small" id="allTickersHint"></span>
+    <span class="spacer"></span>
+    <button class="btn small" id="btnAllTickers">Обновить</button>
+  </div>
+  <div class="table-wrap">
+    <table class="smart-table">
+      <thead>
+        <tr>
+          <th>Тикер</th>
+          <th>Интервал</th>
+          <th>P(Up)</th>
+          <th>Направление</th>
+          <th>Уверенность</th>
+          <th>Свеча</th>
+          <th>Статус</th>
+          <th>Свечи</th>
+        </tr>
+      </thead>
+      <tbody id="allTickersBody"><tr><td colspan="8" class="empty">Загрузка…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="smart-wrap">
+  <div class="smart-head">
+    <strong>Умные деньги</strong>
+    <span class="small" id="smartAsOf">—</span>
+    <span class="badge" id="smartStatus">—</span>
+    <span class="small" id="smartHint"></span>
+    <span class="spacer"></span>
+    <button class="btn small" id="btnSmart">Обновить</button>
+  </div>
+  <div class="table-wrap">
+    <table class="smart-table">
+      <thead>
+        <tr>
+          <th>Тикер</th>
+          <th>Группа</th>
+          <th>Снимок</th>
+          <th>Нетто (тек.)</th>
+          <th>Нетто (пред.)</th>
+          <th>Δ нетто</th>
+          <th>Доля объёма</th>
+          <th>Клиенты</th>
+          <th>Сигнал</th>
+        </tr>
+      </thead>
+      <tbody id="smartBody">
+        <tr><td colspan="9" class="empty">Загрузка…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="smart-note" id="smartNote">Нетто-позиции и объём по фьючерсам на актив (MOEX futoi). «Нетто (тек.)» — последний снимок, «Нетто (пред.)» — предыдущий торговый день, Δ — их разница. Юрлица — «умные деньги»; физлица обычно стоят против них.</div>
 </div>
 
 <details class="sample-wrap">
@@ -260,6 +337,7 @@ const logDebugEl = document.getElementById('logDebug');
 const logAutoEl = document.getElementById('logAuto');
 const btnTrain = document.getElementById('btnTrain');
 const btnMonitor = document.getElementById('btnMonitor');
+const btnAlerts = document.getElementById('btnAlerts');
 const btnRefresh = document.getElementById('btnRefresh');
 const btnPredict = document.getElementById('btnPredict');
 const btnAddTicker = document.getElementById('btnAddTicker');
@@ -277,7 +355,16 @@ const sampleRows = document.getElementById('sampleRows');
 const sampleDownload = document.getElementById('sampleDownload');
 const trainStatus = document.getElementById('trainStatus');
 const monStatus = document.getElementById('monStatus');
+const alertStatus = document.getElementById('alertStatus');
+const btnSmart = document.getElementById('btnSmart');
+const smartBody = document.getElementById('smartBody');
+const smartAsOf = document.getElementById('smartAsOf');
+const smartStatus = document.getElementById('smartStatus');
+const smartHint = document.getElementById('smartHint');
+const smartNote = document.getElementById('smartNote');
 const refreshStatus = document.getElementById('refreshStatus');
+let alertEnabled = false;
+let notificationPermission = 'default';
 const lastUpd = document.getElementById('lastUpd');
 const priceVal = document.getElementById('priceVal');
 const lastCandleVal = document.getElementById('lastCandleVal');
@@ -320,6 +407,7 @@ let predictRequest = 0;
 let configRequest = 0;
 let sampleRequest = 0;
 let tickersRequest = 0;
+let smartRequest = 0;
 let stateVersion = 0;
 const intervalVersions = new Map();
 
@@ -455,7 +543,15 @@ function setBadge(el, text, cls = '') {
   el.className = 'v badge' + (cls ? ' ' + cls : '');
 }
 
-async function fetchJson(url, options) {
+async function fetchJson(url, options = {}) {
+  // Сервер (localSecurity) требует X-Requested-With для небезопасных методов.
+  // Добавляем заголовок, сохраняя уже заданные вызывающим кодом.
+  const method = String(options.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const headers = new Headers(options.headers || {});
+    if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'trading-dashboard');
+    options = { ...options, headers };
+  }
   const r = await fetch(url, options);
   let data = null;
   try { data = await r.json(); } catch (e) { /* ignore */ }
@@ -507,6 +603,18 @@ function renderRow(p) {
     ? ` <span class="small">${esc(MODEL_REASON_TEXT[problemReason] || problemReason)}</span>`
     : '';
 
+  // Статус свечей: отстают ли данные от актуального времени больше чем на 5 минут.
+  // Сервер считает candleBehindMin (минуты после закрытия свечи) и candleStale.
+  const behindMin = Number.isFinite(Number(p.candleBehindMin)) ? Number(p.candleBehindMin) : null;
+  const candleStale = p.candleStale === true || (behindMin != null && behindMin > 5);
+  const candleCls = behindMin == null ? 'badge' : (candleStale ? 'badge warn' : 'badge ok');
+  const candleText = behindMin == null ? '—'
+    : candleStale ? `Отстают ${behindMin} мин`
+    : 'Актуальны';
+  const candleTitle = behindMin == null ? 'Нет данных о последней свече'
+    : candleStale ? `Свеча закрылась ${behindMin} мин назад (порог 5 мин)`
+    : 'Свечи актуальны';
+
   tr.innerHTML = `
     <td><code>${esc(p.interval)}</code></td>
     <td>${hasPrice ? Number(p.lastClose).toFixed(2) : '—'}</td>
@@ -521,6 +629,7 @@ function renderRow(p) {
     <td class="small ${downTargetCls}">${downTarget}</td>
     <td class="small">${updated}</td>
     <td><span class="${statusCls}" title="${statusTitle}">${esc(shortStatus)}</span>${problemDetail}</td>
+    <td><span class="${candleCls}" title="${esc(candleTitle)}">${esc(candleText)}</span></td>
   `;
   return tr;
 }
@@ -539,7 +648,253 @@ function renderTable() {
     tblBody.appendChild(renderRow(p));
   }
   if (!any) {
-    tblBody.innerHTML = '<tr><td colspan="13" class="empty">Нет данных для выбранных интервалов</td></tr>';
+    tblBody.innerHTML = '<tr><td colspan="14" class="empty">Нет данных для выбранных интервалов</td></tr>';
+  }
+}
+
+// ── Прогнозы по всем тикерам сразу ──
+let allTickersReq = 0;
+async function loadAllTickers() {
+  const req = ++allTickersReq;
+  const list = (typeof TICKERS !== 'undefined' ? TICKERS : []).slice();
+  const hint = document.getElementById('allTickersHint');
+  if (!list.length) { renderAllTickers({}); return; }
+  if (hint) hint.textContent = '';
+  const results = await Promise.all(list.map(async (t) => {
+    try {
+      const data = await fetchJson('/api/predict?ticker=' + encodeURIComponent(t.ticker));
+      return [t.ticker, Array.isArray(data) ? data : []];
+    } catch (e) {
+      return [t.ticker, []];
+    }
+  }));
+  if (req !== allTickersReq) return;
+  const map = {};
+  for (const [ticker, rows] of results) map[ticker] = rows;
+  renderAllTickers(map);
+  if (hint) hint.textContent = `Тикеров: ${list.length} · ${new Date().toLocaleTimeString()}`;
+}
+
+function renderAllTickers(map) {
+  const body = document.getElementById('allTickersBody');
+  if (!body) return;
+  const list = (typeof TICKERS !== 'undefined' ? TICKERS : []).slice()
+    .sort((a, b) => String(a.ticker).localeCompare(String(b.ticker), 'ru'));
+  if (!list.length) { body.innerHTML = '<tr><td colspan="8" class="empty">Нет тикеров</td></tr>'; return; }
+  let html = '';
+  for (const t of list) {
+    const rows = (map && map[t.ticker]) || [];
+    if (!rows.length) {
+      html += `<tr><td>${esc(t.ticker)}</td><td colspan="7" class="empty">Нет прогнозов</td></tr>`;
+      continue;
+    }
+    const sorted = rows.slice().sort((a, b) =>
+      INTERVALS.indexOf(a.interval) - INTERVALS.indexOf(b.interval));
+    for (const p of sorted) {
+      const st = modelStatusOf(p.interval, p);
+      const bad = !st.ok || !!p.error;
+      const short = bad ? (MODEL_REASON_SHORT[st.reason] || 'Ошибка') : 'OK';
+      const statusCls = bad ? 'badge warn' : 'badge ok';
+      const dirCls = p.direction === 'UP' ? 'up' : p.direction === 'DOWN' ? 'down' : 'flat';
+      const behind = Number.isFinite(Number(p.candleBehindMin)) ? Number(p.candleBehindMin) : null;
+      const stale = p.candleStale === true || (behind != null && behind > 5);
+      const candleCls = behind == null ? 'badge' : stale ? 'badge warn' : 'badge ok';
+      const candleText = behind == null ? '—' : stale ? `Отстают ${behind} мин` : 'Актуальны';
+      const pUp = p.pUp == null ? '—' : (p.pUp * 100).toFixed(1) + '%';
+      const conf = p.confidence == null ? '—' : (p.confidence * 100).toFixed(0) + '%';
+      html += `<tr>
+        <td>${esc(p.ticker || t.ticker)}</td>
+        <td>${esc(p.interval)}</td>
+        <td>${pUp}</td>
+        <td><span class="${dirCls}">${esc(p.direction || '—')}</span></td>
+        <td>${conf}</td>
+        <td class="small">${esc(p.lastBegin || '—')}</td>
+        <td><span class="${statusCls}">${esc(short)}</span></td>
+        <td><span class="${candleCls}">${esc(candleText)}</span></td>
+      </tr>`;
+    }
+  }
+  body.innerHTML = html || '<tr><td colspan="8" class="empty">Нет данных</td></tr>';
+}
+
+// ── Умные деньги (futoi FIZ/YUR) ──
+const SMART_STATUS = {
+  ok: ['OK', 'ok'],
+  stale: ['Отстаёт', 'warn'],
+  no_prev: ['Нет пред. дня', 'warn'],
+  partial: ['Только одна группа', 'warn'],
+  no_data: ['Нет данных', 'err'],
+};
+
+function fmtNum(value, digits = 0) {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  return Number(value).toLocaleString('ru-RU', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+function fmtContracts(value) {
+  return fmtNum(value, 0);
+}
+
+function fmtSigned(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  const n = Number(value);
+  return (n > 0 ? '+' : '') + fmtNum(n, 0);
+}
+
+function fmtDelta(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '<span class="flat">—</span>';
+  const n = Number(value);
+  const cls = n > 0 ? 'up' : n < 0 ? 'down' : 'flat';
+  return `<span class="${cls}">${fmtSigned(n)}</span>`;
+}
+
+function fmtShareDelta(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '<span class="flat">—</span>';
+  const n = Number(value);
+  const cls = n > 0 ? 'up' : n < 0 ? 'down' : 'flat';
+  return `<span class="${cls}">${n > 0 ? '+' : ''}${fmtNum(n, 1)} п.п.</span>`;
+}
+
+function fmtClients(value) {
+  return value == null ? '—' : fmtNum(value, 0);
+}
+
+function fmtRatioCell(value, delta) {
+  if (value == null) return '<span class="flat">—</span>';
+  return `<span>${fmtNum(value, 1)}%</span><br><span class="small">${fmtShareDelta(delta)}</span>`;
+}
+
+function sideLabel(side) {
+  if (side === 'LONG') return 'Лонг';
+  if (side === 'SHORT') return 'Шорт';
+  if (side === 'FLAT') return 'Нейтрально';
+  return '—';
+}
+
+function smartGroupCells(group) {
+  if (!group || group.net == null) {
+    return '<td class="smart-num flat">—</td>'.repeat(5);
+  }
+  const cls = group.netSide === 'LONG' ? 'up' : group.netSide === 'SHORT' ? 'down' : 'flat';
+  const cur = group.net;
+  const delta = group.deltas.net;
+  const prev = delta == null ? null : cur - delta;
+  const shortAbs = group.posShort == null ? null : Math.abs(group.posShort);
+  const positionsTitle = `Лонг ${fmtContracts(group.posLong)}, шорт ${fmtContracts(shortAbs)}; ` +
+    `клиенты: лонг ${fmtClients(group.personsLong)}, шорт ${fmtClients(group.personsShort)}`;
+  const shareTitle = `Объём ${fmtContracts(group.gross)} контрактов; ` +
+    `клиентов ${fmtClients(group.persons)} (${fmtNum(group.ratios.personsShare, 1)}% всех клиентов)`;
+  const netCur = `<td class="smart-num ${cls}" title="${esc(positionsTitle)}">${fmtSigned(cur)}</td>`;
+  const netPrev = `<td class="smart-num flat" title="Нетто-позиция в предыдущий торговый день">${fmtSigned(prev)}</td>`;
+  const d = `<td class="smart-num" title="Изменение нетто-позиции к предыдущему торговому дню">${fmtDelta(delta)}</td>`;
+  const share = `<td class="smart-num" title="${esc(shareTitle)}">${fmtRatioCell(group.ratios.contractsShare, group.ratioDeltas.contractsShare)}</td>`;
+  const clients = `<td class="smart-num" title="${esc(positionsTitle)}">${fmtClients(group.persons)}` +
+    `<br><span class="small">${fmtNum(group.ratios.personsShare, 1)}%</span></td>`;
+  return netCur + netPrev + d + share + clients;
+}
+
+function smartSnapshotTitle(row) {
+  return [
+    row.ts ? `Снимок: ${row.ts} МСК` : 'Снимка нет',
+    row.prevDate
+      ? `Предыдущий: ${row.prevDate}${row.daysBetween != null ? ` (${row.daysBetween} дн. назад)` : ''}`
+      : 'Предыдущего снимка нет',
+    row.daysBehind ? `Отставание от общего среза: ${row.daysBehind} дн.` : null,
+  ].filter(Boolean).join(' · ');
+}
+
+function smartSnapshotInner(row) {
+  const [date, time] = String(row.ts || '').split(' ');
+  const stamp = date || '—';
+  const clock = (time || '').slice(0, 5);
+  const status = SMART_STATUS[row.status] || [row.status || '—', ''];
+  return `${esc(stamp)}<br>` +
+    (clock ? `<span class="small">${esc(clock)}</span> ` : '') +
+    `<span class="badge ${status[1]}">${esc(status[0])}</span>`;
+}
+
+function smartGroupLabel(name, group) {
+  const cls = !group || group.net == null
+    ? 'flat'
+    : group.netSide === 'LONG' ? 'up' : group.netSide === 'SHORT' ? 'down' : 'flat';
+  return `<span class="${cls}">${esc(name)}</span>`;
+}
+
+function renderSmartMoney(data) {
+  const rows = Array.isArray(data && data.rows) ? data.rows : [];
+  if (data && data.asOf) {
+    smartAsOf.textContent = `Снимок: ${data.asOf.slice(0, 16)} МСК`;
+  } else if (data && data.asOfDate) {
+    smartAsOf.textContent = `Снимок: ${data.asOfDate}`;
+  } else {
+    smartAsOf.textContent = 'Снимков нет';
+  }
+
+  const behind = data && Number.isFinite(Number(data.behindAvailable))
+    ? Number(data.behindAvailable)
+    : 0;
+  if (!rows.length) {
+    setBadge(smartStatus, 'Нет данных', 'warn');
+  } else if (behind > 1) {
+    setBadge(smartStatus, `Не загружено ${behind} дн.`, 'warn');
+  } else {
+    setBadge(smartStatus, 'futoi доступен', 'ok');
+  }
+
+  if (data && data.availableTill) {
+    const lag = behind > 1 ? ` · не загружено ${behind} дн.` : '';
+    smartHint.textContent = `MOEX отдаёт futoi до ${data.availableTill} (эмбарго ${data.embargoDays} дн.)${lag}`;
+  } else {
+    smartHint.textContent = '';
+  }
+
+  if (!rows.length) {
+    smartBody.innerHTML = '<tr><td colspan="9" class="empty">' +
+      'Нет снимков futoi. Позиции FIZ/YUR загружаются для тикеров, у которых задан фьючерс ' +
+      '(сейчас это IMOEX → IMOEXF), вместе со свечами.</td></tr>';
+    return;
+  }
+
+  const sorted = rows.slice().sort((a, b) => String(a.ticker).localeCompare(String(b.ticker), 'ru'));
+  smartBody.innerHTML = sorted.map((row) => {
+    const side = row.netSide;
+    const cls = side === 'LONG' ? 'up' : side === 'SHORT' ? 'down' : 'flat';
+    const title = row.prevNetSide
+      ? `Предыдущий снимок: ${sideLabel(row.prevNetSide)}`
+      : 'Предыдущего снимка нет';
+    const signal = `<span class="pill ${cls}" title="${esc(title)}">${esc(sideLabel(side))}</span>` +
+      (row.netSideChanged ? ' <span class="badge warn" title="Направление юрлиц сменилось">разворот</span>' : '');
+    const yur = row.groups && row.groups.YUR;
+    const fiz = row.groups && row.groups.FIZ;
+    const snap = `<td rowspan="2" class="small" title="${esc(smartSnapshotTitle(row))}">${smartSnapshotInner(row)}</td>`;
+    return `<tr>
+      <td rowspan="2">${esc(row.ticker)}</td>
+      <td>${smartGroupLabel('Юрлица · умные деньги', yur)}</td>
+      ${snap}
+      ${smartGroupCells(yur)}
+      <td rowspan="2" class="smart-signal">${signal}</td>
+    </tr>
+    <tr>
+      <td>${smartGroupLabel('Физлица', fiz)}</td>
+      ${smartGroupCells(fiz)}
+    </tr>`;
+  }).join('');
+}
+
+async function loadSmartMoney() {
+  const request = ++smartRequest;
+  try {
+    const data = await fetchJson('/api/smart-money');
+    if (request !== smartRequest) return;
+    renderSmartMoney(data);
+  } catch (e) {
+    if (request !== smartRequest) return;
+    smartBody.innerHTML = `<tr><td colspan="11" class="empty">Не удалось загрузить умные деньги: ${esc(e.message)}</td></tr>`;
+    setBadge(smartStatus, 'Ошибка', 'err');
+    smartAsOf.textContent = '—';
   }
 }
 
@@ -882,6 +1237,16 @@ async function refreshCandles(wait = false) {
       body: JSON.stringify({ ticker: activeTicker })
     });
     log(`Загрузка свечей ${activeTicker}: ${res.queued ? 'в очереди' : 'запущена'} (${res.mode})`);
+    // Заодно обновляем снимки «умных денег» (futoi) на текущую дату — по всем
+    // тикерам, у которых есть фьючерс. Запросы уходят в общую очередь refresh,
+    // поэтому pollRefresh() дождётся и свечей, и снимков.
+    fetchJson('/api/smart-money/refresh', { method: 'POST' })
+      .then((r) => {
+        if (r && r.started && Array.isArray(r.tickers) && r.tickers.length) {
+          log(`Обновление снимков умных денег: ${r.tickers.join(', ')}`);
+        }
+      })
+      .catch(() => {});
     if (wait) {
       await pollRefresh();
     } else {
@@ -968,6 +1333,84 @@ async function refreshMonitorStatus() {
     btnMonitor.className = monitorRunning ? 'btn active' : 'btn';
     setBadge(monStatus, monitorRunning ? 'Работает' : 'Выключен', monitorRunning ? 'ok' : '');
   } catch (e) { /* ignore */ }
+}
+
+// ── Браузерные уведомления (Notification API + звук) ──
+async function requestNotificationPermission() {
+  if (!('Notification' in window)) {
+    log('Браузер не поддерживает уведомления', 'warn');
+    return 'unsupported';
+  }
+  if (Notification.permission === 'granted') {
+    notificationPermission = 'granted';
+    return 'granted';
+  }
+  if (Notification.permission === 'denied') {
+    notificationPermission = 'denied';
+    return 'denied';
+  }
+  const perm = await Notification.requestPermission();
+  notificationPermission = perm;
+  return perm;
+}
+
+function playAlertSound() {
+  try {
+    // Короткий встроенный WAV-бип (без внешних файлов).
+    const audio = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
+    audio.volume = 0.6;
+    audio.play().catch(() => {});
+  } catch (e) {
+    /* звук не критичен */
+  }
+}
+
+function showBrowserNotification(title, body) {
+  playAlertSound();
+  if (notificationPermission !== 'granted') return;
+  try {
+    const n = new Notification(title, {
+      body,
+      icon: '/favicon.ico',
+      tag: 'trading-alert',
+      requireInteraction: false,
+      silent: false,
+    });
+    setTimeout(() => n.close(), 8000);
+  } catch (e) {
+    log('Не удалось показать браузерное уведомление: ' + e.message, 'error');
+  }
+}
+
+async function refreshAlertStatus() {
+  try {
+    const s = await fetchJson('/api/alerts/status');
+    const now = !!s.enabled;
+    if (now !== alertEnabled) {
+      log('Алерты: ' + (now ? 'включены' : 'выключены'));
+    }
+    alertEnabled = now;
+    setBadge(alertStatus, now ? 'Включены' : 'Выключены', now ? 'ok' : '');
+  } catch (e) { /* ignore */ }
+}
+
+async function toggleAlerts() {
+  try {
+    const res = await fetchJson('/api/alerts/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !alertEnabled }),
+    });
+    await refreshAlertStatus();
+    if (res.enabled) {
+      await requestNotificationPermission();
+      try {
+        await fetchJson('/api/alerts/test', { method: 'POST' });
+      } catch (e) { /* игнорируем */ }
+    }
+  } catch (e) {
+    log('Ошибка переключения алертов: ' + e.message, 'error');
+  }
 }
 
 async function pollRefresh() {
@@ -1058,8 +1501,9 @@ async function loadSample() {
 }
 
 btnTrain.addEventListener('click', train);
-btnRefresh.addEventListener('click', refreshCandles);
+btnRefresh.addEventListener('click', () => refreshCandles(false));
 btnPredict.addEventListener('click', fetchPredict);
+btnSmart.addEventListener('click', loadSmartMoney);
 btnAddTicker.addEventListener('click', addTicker);
 btnDeleteTicker.addEventListener('click', deleteTicker);
 newTicker.addEventListener('keydown', e => { if (e.key === 'Enter') addTicker(); });
@@ -1089,6 +1533,13 @@ btnMonitor.addEventListener('click', async () => {
     await refreshMonitorStatus();
   } catch (e) {
     log('Ошибка монитора: ' + e.message, 'error');
+  }
+});
+btnAlerts.addEventListener('click', async () => {
+  try {
+    await toggleAlerts();
+  } catch (e) {
+    log('Ошибка алертов: ' + e.message, 'error');
   }
 });
 btnRestartServer.addEventListener('click', restartServer);
@@ -1145,6 +1596,7 @@ function openStream() {
       if (m.type === 'hello') {
         // При переподключении сервер не воспроизводит пропущенные события.
         if (activeTicker) loadIntervals(true);
+        loadSmartMoney();
       } else if (m.type === 'log') {
         appendLog(m.line);
       } else if ((m.type === 'prediction' || m.type === 'prediction_error' || m.type === 'prediction_invalidated') && m.ticker === activeTicker) {
@@ -1170,6 +1622,8 @@ function openStream() {
         }
       } else if (m.type === 'refresh_done') {
         log(`Загрузка свечей завершена: ${(m.tickers || []).join(', ')} (code=${m.code})`, m.code === 0 ? 'info' : 'error');
+        loadSmartMoney();
+        loadAllTickers();
       } else if (m.type === 'refresh_status') {
         const s = m.data;
         if (s.running && s.current) {
@@ -1179,6 +1633,26 @@ function openStream() {
         }
       } else if (m.type === 'tickers_changed') {
         loadTickers(true);
+        loadSmartMoney();
+        loadAllTickers();
+      } else if (m.type === 'alert') {
+        const list = Array.isArray(m.alerts) ? m.alerts : [];
+        if (list.length) {
+          for (const a of list) {
+            const side = a.side || (a.direction === 'UP' ? 'LONG' : 'SHORT');
+            let line = `${side} ${a.ticker}`;
+            if (a.entry != null) line += ` @ ${Number(a.entry).toFixed(2)}`;
+            if (a.target != null && a.stop != null) {
+              line += ` | тейк ${Number(a.target).toFixed(2)} | стоп ${Number(a.stop).toFixed(2)}`;
+            }
+            if (a.maxHoldMinutes != null) line += ` | до ${a.maxHoldMinutes} мин`;
+            if (a.lowEdge) line += ' | издержки высокие';
+            log(`Алерт: ${line}`, a.lowEdge ? 'warn' : 'info');
+          }
+        } else {
+          log(`Алерт: ${m.title}`, 'warn');
+        }
+        showBrowserNotification(m.title, m.body);
       }
     } catch (err) { /* ignore */ }
   };
@@ -1239,9 +1713,16 @@ async function checkRunningJobs() {
   await loadLogs();
   await loadTickers(false);
   await refreshMonitorStatus();
+  await refreshAlertStatus();
+  await loadSmartMoney();
+  await requestNotificationPermission();
   await checkRunningJobs();
   openStream();
+  loadAllTickers();
   setInterval(refreshMonitorStatus, 5000);
+  setInterval(refreshAlertStatus, 5000);
+  setInterval(loadAllTickers, 30000);
+  document.getElementById('btnAllTickers')?.addEventListener('click', () => loadAllTickers());
 })();
 </script>
 </body>
